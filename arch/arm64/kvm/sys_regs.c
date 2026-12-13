@@ -1295,8 +1295,14 @@ static bool access_ccsidr(struct kvm_vcpu *vcpu, struct sys_reg_params *p,
 	 * geometry (which is not permitted by the architecture), they would
 	 * only do so for virtually indexed caches.]
 	 */
-	if (!(csselr & 1)) // data or unified cache
-		p->regval &= ~GENMASK(27, 3);
+	/*
+	 * Normalize the geometry of all caches (instruction, data and unified)
+	 * to 1 set and 1 way. The real CCSIDR value must not be exposed as it
+	 * can vary by the physical CPU the vCPU currently resides in (e.g.
+	 * RK3588 big.LITTLE A76/A55 have different cache sizes), which would
+	 * make the guest see an inconsistent cache topology.
+	 */
+	p->regval &= ~GENMASK(27, 3);
 	return true;
 }
 

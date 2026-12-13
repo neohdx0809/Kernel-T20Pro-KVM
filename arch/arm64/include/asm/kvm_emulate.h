@@ -81,9 +81,13 @@ static inline void vcpu_reset_hcr(struct kvm_vcpu *vcpu)
 	if (!vcpu_el1_is_32bit(vcpu))
 		vcpu->arch.hcr_el2 |= HCR_TID3;
 
-	if (cpus_have_const_cap(ARM64_MISMATCHED_CACHE_TYPE) ||
-	    vcpu_el1_is_32bit(vcpu))
-		vcpu->arch.hcr_el2 |= HCR_TID2;
+	/*
+	 * Always trap CTR_EL0, CCSIDR_EL1, CLIDR_EL1 and CSSELR_EL1 accesses
+	 * so that the guest sees a consistent, normalized cache configuration
+	 * regardless of which physical CPU (with possibly different cache
+	 * geometry, e.g. RK3588 big.LITTLE A76/A55) the vCPU runs on.
+	 */
+	vcpu->arch.hcr_el2 |= HCR_TID2;
 }
 
 static inline unsigned long *vcpu_hcr(struct kvm_vcpu *vcpu)
