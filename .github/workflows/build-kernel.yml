@@ -1,0 +1,176 @@
+name: Build RK3588S Kernel & Boot Image
+
+# ============================================================================
+# IFLYTEK T20 Pro (RK3588S) Android 内核编译 + 打包 boot.img
+#
+# 产物（作为 workflow artifact 上传，推送 tag 时同步发布 Release）：
+#   - boot.img         完整 Android boot 镜像（header v2）：新内核 + 原厂 ramdisk + second + 双 dtb
+#   - Image / Image.lz4
+#   - <dtb>.dtb        目标设备树
+#   - modules.tar.gz   内核模块（解压到 /vendor/lib/modules）
+#
+# 编译要点（均已本地实测验证）：
+#   - 用 clang 12（与原厂 Android clang 12.0.5 同主版本）编译，保证 module_layout
+#     等符号的 CRC 与原厂一致，使 vendor 分区的内核模块（WiFi 等）能正常加载。
+#   - 使用原厂导出的 defconfig（rockchip_ctg30_defconfig），配置与原厂完全对齐。
+#   - 本内核的 scripts/gcc-wrapper.py 会把 GCC 告警一律升级为错误，故不要用 GCC。
+#   - 安装 cpio：CONFIG_IKHEADERS 模块（kernel/kheaders_data.tar.xz）需要。
+# ============================================================================
+
+on:
+  # 手动触发（在 Actions 页面点击 "Run workflow"）
+  workflow_dispatch:
+    inputs:
+      defconfig:
+        description: '内核 defconfig 文件名（位于 arch/arm64/configs/）'
+        required: true
+        default: 'rockchip_ctg30_defconfig'
+      dtb:
+        description: '设备树文件名（不含 .dts 后缀）'
+        required: true
+        default: 'rk3588s-tablet-ctg30-ssd-v11'
+      build_modules:
+        description: '是否构建并打包内核模块'
+        type: boolean
+        default: true
+
+  # 推送到分支或 tag 时自动构建（branches 与 tags 为“或”关系）
+  push:
+    branches: [ android_12_kernel_RK3588S ]
+    tags: [ 'v*' ]
+    paths-ignore:
+      - 'README.md'
+      - 'Documentation/**'
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+
+    steps:
+      - name: Checkout 代码
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: 安装编译工具链与打包依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            binutils-aarch64-linux-gnu \
+            libssl-dev \
+            bc flex bison \
+            cpio xz-utils \
+            lz4 \
+            u-boot-tools \
+            device-tree-compiler \
+            libelf-dev \
+            kmod
+
+      - name: 安装 clang 12（与原厂同版本，保证 module_layout CRC 一致）
+        run: |
+          wget -q https://github.com/llvm/llvm-project/releases/download/llvmorg-12.0.1/clang+llvm-12.0.1-x86_64-linux-gnu-ubuntu-16.04.tar.xz
+          tar -xf clang+llvm-12.0.1-x86_64-linux-gnu-ubuntu-16.04.tar.xz
+          CLANG_BIN="$(ls -d clang+llvm-12.0.1*/bin)"
+          echo "$PWD/$CLANG_BIN" >> "$GITHUB_PATH"
+          "$PWD/$CLANG_BIN/clang" --version
+
+      - name: 解析输入参数
+        id: cfg
+        run: |
+          DEFCONFIG="${{ inputs.defconfig || 'rockchip_ctg30_defconfig' }}"
+          DTB="${{ inputs.dtb || 'rk3588s-tablet-ctg30-ssd-v11' }}"
+          echo "DEFCONFIG=${DEFCONFIG}" >> "$GITHUB_ENV"
+          echo "DTB=${DTB}" >> "$GITHUB_ENV"
+          echo "JOBS=$(nproc)" >> "$GITHUB_ENV"
+          echo "::notice::DEFCONFIG=${DEFCONFIG}  DTB=${DTB}"
+
+      - name: 将目标 DTB 加入构建列表（若缺失）
+        run: |
+          DTSMK=arch/arm64/boot/dts/rockchip/Makefile
+          if grep -q "${DTB}.dtb" "${DTSMK}"; then
+            echo "${DTB}.dtb 已在 Makefile 中，跳过。"
+          else
+            # 在 v10 条目之后插入目标 dtb（当前仓库存在该锚点条目）
+            sed -i "/rk3588s-tablet-ctg30-ssd-v10.dtb/a dtb-\$(CONFIG_ARCH_ROCKCHIP) += ${DTB}.dtb" "${DTSMK}"
+            echo "已插入 ${DTB}.dtb 到 Makefile。"
+          fi
+          grep -n "${DTB}.dtb" "${DTSMK}"
+
+      - name: 生成内核配置
+        run: |
+          make ARCH=arm64 LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- "${DEFCONFIG}"
+          # 匹配原厂内核 LOCALVERSION，确保 vendor 分区的模块 vermagic 校验通过
+          scripts/config --set-str CONFIG_LOCALVERSION "-abeng..20250712.160810"
+          make ARCH=arm64 LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+
+      - name: 编译内核 Image
+        run: make ARCH=arm64 LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- Image -j"${JOBS}"
+
+      - name: 生成 Image.lz4
+        run: make ARCH=arm64 LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- Image.lz4 -j"${JOBS}"
+
+      - name: 编译全部设备树
+        run: make ARCH=arm64 LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- dtbs -j"${JOBS}"
+
+      - name: 编译内核模块
+        if: ${{ inputs.build_modules != 'false' }}
+        run: |
+          make ARCH=arm64 LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- \
+               modules -j"${JOBS}"
+          make ARCH=arm64 LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- \
+               INSTALL_MOD_PATH=mods modules_install
+          echo "模块构建完成，输出目录 mods/"
+
+      - name: 打包完整 boot.img（含 ramdisk + second + dtb）
+        run: |
+          # 构造双 dtb（v10 + v11，与原厂 boot.img 的 dtb 区域结构一致）
+          cat arch/arm64/boot/dts/rockchip/rk3588s-tablet-ctg30-ssd-v10.dtb \
+              arch/arm64/boot/dts/rockchip/rk3588s-tablet-ctg30-ssd-v11.dtb > dtb_dual.dtb
+          # 用新内核 + 原厂 ramdisk + 原厂 second(resource.img) + 双 dtb 打包完整 Android boot.img
+          scripts/mkbootimg \
+            --kernel arch/arm64/boot/Image \
+            --ramdisk prebuilt/ramdisk \
+            --second prebuilt/second \
+            --dtb dtb_dual.dtb \
+            --cmdline "console=ttyFIQ0 firmware_class.path=/vendor/etc/firmware init=/init rootwait ro loop.max_part=7 androidboot.console=ttyFIQ0 androidboot.wificountrycode=CN androidboot.hardware=rk30board androidboot.boot_devices=fe2e0000.mmc,fe180000.pcie androidboot.selinux=permissive buildvariant=user" \
+            --header_version 2 \
+            --os_version 12.0.0 \
+            --os_patch_level 2022-06 \
+            --output boot.img
+          echo "=== 产物 ==="
+          ls -la boot.img
+
+      - name: 汇总产物
+        run: |
+          mkdir -p out
+          cp -v boot.img out/
+          cp -v arch/arm64/boot/Image out/
+          cp -v arch/arm64/boot/Image.lz4 out/
+          cp -v arch/arm64/boot/dts/rockchip/"${DTB}.dtb" out/
+          if [ -d mods ]; then
+            tar czf out/modules.tar.gz -C mods .
+          fi
+          echo "=== 校验和 ==="
+          (cd out && sha256sum * > SHA256SUMS && cat SHA256SUMS)
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: boot-rk3588s-${{ env.DTB }}
+          path: out/
+          retention-days: 30
+
+      - name: 发布 Release（仅推送 tag 时）
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            out/boot.img
+            out/Image
+            out/Image.lz4
+            out/*.dtb
+            out/modules.tar.gz
+            out/SHA256SUMS
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
