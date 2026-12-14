@@ -947,11 +947,6 @@ static int user_mem_abort(struct kvm_vcpu *vcpu, phys_addr_t fault_ipa,
 		writable = false;
 	}
 
-	if (exec_fault)
-		kvm_err("KVM-DBG: ipa=%llx hva=%lx gfn=%llx pfn=%llx noslot=%d device=%d write_fault=%d writable=%d\n",
-		       (u64)fault_ipa, hva, (u64)gfn, (u64)pfn,
-		       is_error_noslot_pfn(pfn), device, write_fault, writable);
-
 	if (exec_fault && device)
 		return -ENOEXEC;
 
@@ -995,10 +990,6 @@ static int user_mem_abort(struct kvm_vcpu *vcpu, phys_addr_t fault_ipa,
 					     __pfn_to_phys(pfn), prot,
 					     memcache);
 	}
-
-	if (ret)
-		kvm_err("KVM-DBG: stage2_map failed ret=%d ipa=%llx prot=%d\n",
-		       ret, (u64)fault_ipa, (int)prot);
 
 	/* Mark the page dirty only if the fault is handled successfully */
 	if (writable && !ret) {
@@ -1090,9 +1081,6 @@ int kvm_handle_guest_abort(struct kvm_vcpu *vcpu)
 	hva = gfn_to_hva_memslot_prot(memslot, gfn, &writable);
 	write_fault = kvm_is_write_fault(vcpu);
 	if (kvm_is_error_hva(hva) || (write_fault && !writable)) {
-		kvm_err("KVM-DBG2: hva-error ipa=%llx hva=%lx gfn=%llx is_err_hva=%d write_fault=%d writable=%d iabt=%d\n",
-		       (u64)fault_ipa, hva, (u64)gfn, kvm_is_error_hva(hva),
-		       write_fault, writable, is_iabt);
 		/*
 		 * The guest has put either its instructions or its page-tables
 		 * somewhere it shouldn't have. Userspace won't be able to do
